@@ -5,6 +5,9 @@ import * as match from "./match.js";
 
 // How long a listing may take, and the most it may say, in bytes.
 const TIMEOUT = 10000, BYTES = 4000000;
+// A remote inventory is only a starter sample. Search the whole project on
+// its own machine and keep both the candidate count and the SSH reply small.
+const REMOTE_SAMPLE = 64, REMOTE_MATCHES = 256, REMOTE_BYTES = 48 * 1024;
 // The files opened lately, by project: { "<machine>\n<folder>": [path under it, newest first] }.
 const RECENT = "go-to-file.recent";
 // How many are kept for a project, and for how many projects.
@@ -12,31 +15,53 @@ const PER = 12, PROJECTS = 40;
 
 // The project's files, as ripgrep lists them: all but what git ignores and git's own folder,
 // dotfiles too. That is what the Search panel searches.
-//   $1: the most lines, $2: the most bytes. The rest: patterns, each of which a path must match
+//   $1: the most lines, $2: the most bytes, $3: a preferred literal for remote searches.
+// The rest: patterns, each of which a path must match
 //   (match.pattern()). A word typed is only ever one of these arguments, never part of this text.
 // It says the repository's top folder (empty outside one) and the folder it runs in, under that
 // top, each on a line, then the files from the top (from the folder itself outside a
 // repository), sorted, and an empty line: what tells a whole answer from one cut short.
 // 127: there is no ripgrep.
 const LIST = `command -v rg >/dev/null 2>&1 || exit 127
-n=$1; c=$2; shift 2
+n=$1; c=$2; preferred=$3; shift 3
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then pre=$(git rev-parse --show-prefix 2>/dev/null); cd "$top" || exit 1; else top=; pre=; fi
 narrow() { if [ $# -eq 0 ]; then cat; else p=$1; shift; rg --ignore-case --no-line-number --no-filename --color never --regexp "$p" - | narrow "$@"; fi; }
-{ printf '%s\\n%s\\n' "$top" "$pre"; rg --files --hidden --glob '!.git' ./ 2>/dev/null | narrow "$@" | head -n "$n" | LC_ALL=C sort; echo; } | head -c "$c"`;
+take() {
+  if [ -z "$preferred" ]; then head -n "$n"; return; fi
+  HERDR_GTF_LITERAL="$preferred" LC_ALL=C awk -v limit="$n" '
+    BEGIN { needle = ENVIRON["HERDR_GTF_LITERAL"]; basename = index(needle, "/") == 0 }
+    {
+      name = $0
+      if (basename) sub(/^.*\\//, "", name)
+      if (index(tolower(name), needle)) { print; if (++hits >= limit) exit }
+      else if (saved < limit) spare[++saved] = $0
+    }
+    END { for (i = 1; i <= saved && hits + i <= limit; i++) print spare[i] }
+  '
+}
+order() { if [ -n "$preferred" ]; then cat; else LC_ALL=C sort; fi; }
+{ printf '%s\\n%s\\n' "$top" "$pre"; rg --files --hidden --glob '!.git' ./ 2>/dev/null | narrow "$@" | take | order; echo; } | head -c "$c"`;
 
 // Lists the files of the project the folder `cwd` is in, on the machine `on`: those that match
-// every one of `patterns`, all of them with none. Resolves with what match.read() gives, or
+// every one of `terms`, all of them with none. Resolves with what match.read() gives, or
 // with { error }.
-export async function list(cwd, on, patterns = []) {
+export async function list(cwd, on, terms = []) {
+  const limit = on ? (terms.length ? REMOTE_MATCHES : REMOTE_SAMPLE) : match.MOST;
+  // Preserve strong filename or path matches even when many fuzzy matches
+  // would otherwise use up the candidate limit first.
+  const preferred = on ? terms.reduce((a, b) => b.length > a.length ? b : a, "") : "";
+  const args = ["-c", LIST, "go-to-file", String(limit + 1), String(on ? REMOTE_BYTES : BYTES), preferred, ...terms.map(match.pattern)];
   let done;
-  try { done = await exec("sh", ["-c", LIST, "go-to-file", String(match.MOST + 1), String(BYTES), ...patterns], { cwd, on, timeout: TIMEOUT }); }
+  try { done = await exec("sh", args, { cwd, on, timeout: TIMEOUT }); }
   catch (e) {
     const said = String(e?.message ?? e);
-    return { error: /tim(ed|e) ?out/i.test(said) ? "Listing the files took too long" : said };
+    return { error: /tim(ed|e) ?out|took longer than/i.test(said) ? "Listing the files took too long" : said };
   }
   if (done.code === 127) return { error: `ripgrep (rg) is not installed on ${on ?? "this computer"}` };
   if (done.code !== 0) return { error: done.stderr.trim() || "The files could not be listed" };
-  return match.read(done.stdout, cwd);
+  const result = match.read(done.stdout, cwd, limit);
+  if (preferred) result.paths.sort();
+  return result;
 }
 
 export const key = (root, on) => `${on ?? ""}\n${root}`;

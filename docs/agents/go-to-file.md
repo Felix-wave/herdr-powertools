@@ -16,11 +16,11 @@ Go to a file of the project by its name, in a popup like Herdr's own "Go to…" 
 ## Behavior to preserve
 
 - Herdr's script engine is slow, and what is typed is looked for at every key, in an event handler that is stopped at 500 ms. Measured in the app on 30,000 paths: a loop that looks at every path, 114 ms (about 4 microseconds a path); the engine's own pattern matcher over the paths as one text, no faster (12 ms for 3,000 lines that don't match). `indexOf` is the one fast thing. So `rank()` looks for the letters of the longest word in the paths as one text (`blob`), and only a line that has them all in order is given its points: 35 to 90 ms on 30,000 paths. Don't put a loop over every path, or a pattern over the blob, back in.
-- `MOST` is 20,000 for that reason. A project with more files is not listed whole (`cut`): what is typed is then asked of the machine (`ask()`, the same script with patterns), `TYPE_AFTER` ms after the last key, one answer at a time, and the rows are ranked from the answer.
+- `MOST` is 20,000 for local inventories. Remote inventories start with up to 64 paths and remote searches return up to 256 candidates, with a 48 KiB cap either way. A project with more files or bytes is not listed whole (`cut`): what is typed is then asked of the machine (`ask()`, the same script with patterns), `TYPE_AFTER` ms after the last key. Run one request at a time and keep its result only if the search words still match. Line and column changes do not need another search.
 - `read()` cuts the listing into paths with one `split`: a pattern over the whole listing, or a step a line, took 50 to 90 ms. `index()` makes the lower-case paths with one `toLowerCase` of them all.
-- The shell sorts the files (`LC_ALL=C sort`), not the engine: sorting 30,000 paths here took tens of milliseconds, and ripgrep's own order changes from one run to the next, which would shuffle equal results.
+- The shell sorts inventories and local search results (`LC_ALL=C sort`), not the engine: sorting 30,000 paths here took tens of milliseconds. For a remote query, preserve priority through the byte cap: a literal occurrence of the longest term in a filename (or in the full path for a term with `/`) goes ahead of fuzzy-only candidates. Sort the bounded candidates on receipt, before ranking them normally.
 - The listing ends with an empty line. Without it the answer was cut short by `head -c`, and its last line may be half a name: `read()` drops it.
-- A word typed is only ever an argument of the script, as a pattern in which every character but a plain letter or digit is named by its number (`match.pattern()`): nothing typed means anything to ripgrep or to the shell.
+- A word typed is only ever an argument of the script. Every character but a plain letter or digit is named by its number in ripgrep patterns (`match.pattern()`). The remote ordering heuristic passes a separate literal through the environment to `awk`'s `index()`, never as code or a pattern.
 - ripgrep is given the folder to list (`./`), and `-` where it reads the pipe.
 - The project's folder is spelled as the terminal spells its own (`read()`), not as git does behind a link: the editor and the Files panel know a file by that path.
 - A file's absolute path is `ops.under(root, path)`, Herdr 0.1.19's join from its Files, and the editor's file is under the root when it starts with `ops.under(root, "")`: a root of `/` gave `//x`, which no editor or Files row knows. Build new paths with it too.
@@ -37,4 +37,5 @@ Go to a file of the project by its name, in a popup like Herdr's own "Go to…" 
 
 ## Trying it
 
+- Run `node --test packages/go-to-file/mods/go-to-file/search.test.mjs` with `rg` and `git` on `PATH` to check the listing limits, filename priority, and delayed responses.
 - `go-to-file` can be tried in a window: `openOverlay({ mod: "go-to-file", kind: "window", key, width: 640, props: { root, query } })`. `herdr-app do go-to-file.down` moves its selection. Don't pick a file in it: that opens the editor in the tab the owner is looking at.
