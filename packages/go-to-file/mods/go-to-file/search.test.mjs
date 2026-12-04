@@ -15,10 +15,10 @@ function fixture(t) {
 
 // Run the actual shell pipeline locally while passing a machine name to
 // exercise the remote limits. Count the bytes it would send over SSH.
-async function list(cwd, on, terms) {
+async function list(cwd, on, terms, env = process.env) {
   let bytes;
   const exec = async (command, args, options) => {
-    const res = spawnSync(command, args, { cwd: options.cwd, encoding: "utf8", timeout: options.timeout });
+    const res = spawnSync(command, args, { cwd: options.cwd, env, encoding: "utf8", timeout: options.timeout });
     if (res.error) throw res.error;
     bytes = Buffer.byteLength(res.stdout);
     return { code: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -56,6 +56,23 @@ test("remote search preserves strong matches within the byte cap", async t => {
   assert.ok(found.paths.every(path => path.endsWith(".md")), "no truncated filenames");
   const ranked = match.rank(match.index(found.paths), ["readme.md"]);
   assert.equal(found.paths[ranked.rows[0]], "README.md");
+});
+
+test("remote search preserves a Unicode case-insensitive filename behind the candidate cap", async t => {
+  const root = fixture(t);
+  // Force enumeration to put every fuzzy match before the literal match.
+  const config = join(root, "rg.conf");
+  writeFileSync(config, "--sort=path\n");
+  const env = { ...process.env, RIPGREP_CONFIG_PATH: config };
+  mkdirSync(join(root, "a-fuzzy"));
+  mkdirSync(join(root, "z-nested"));
+  for (let i = 0; i < 320; i++) writeFileSync(join(root, "a-fuzzy", `α-β-${i}.txt`), "");
+  writeFileSync(join(root, "z-nested", "ΑΒ.txt"), "");
+  const found = await list(root, "remote", ["αβ.txt"], env);
+  assert.equal(found.cut, true);
+  assert.equal(found.paths.length, 256);
+  const ranked = match.rank(match.index(found.paths), ["αβ.txt"]);
+  assert.equal(found.paths[ranked.rows[0]], "z-nested/ΑΒ.txt");
 });
 
 test("a small remote Git project keeps its scope, ignore rules and literal search", async t => {

@@ -15,7 +15,7 @@ const PER = 12, PROJECTS = 40;
 
 // The project's files, as ripgrep lists them: all but what git ignores and git's own folder,
 // dotfiles too. That is what the Search panel searches.
-//   $1: the most lines, $2: the most bytes, $3: a preferred literal for remote searches.
+//   $1: the most lines, $2: the most bytes, $3: a pattern for high-priority remote matches.
 // The rest: patterns, each of which a path must match
 //   (match.pattern()). A word typed is only ever one of these arguments, never part of this text.
 // It says the repository's top folder (empty outside one) and the folder it runs in, under that
@@ -28,14 +28,11 @@ if top=$(git rev-parse --show-toplevel 2>/dev/null); then pre=$(git rev-parse --
 narrow() { if [ $# -eq 0 ]; then cat; else p=$1; shift; rg --ignore-case --no-line-number --no-filename --color never --regexp "$p" - | narrow "$@"; fi; }
 take() {
   if [ -z "$preferred" ]; then head -n "$n"; return; fi
-  HERDR_GTF_LITERAL="$preferred" LC_ALL=C awk -v limit="$n" '
-    BEGIN { needle = ENVIRON["HERDR_GTF_LITERAL"]; basename = index(needle, "/") == 0 }
-    {
-      name = $0
-      if (basename) sub(/^.*\\//, "", name)
-      if (index(tolower(name), needle)) { print; if (++hits >= limit) exit }
-      else if (saved < limit) spare[++saved] = $0
-    }
+  # rg marks the whole matching line; unmarked file paths always start with ./.
+  rg --ignore-case --passthru --no-line-number --no-filename --color never --regexp "$preferred" --replace '+$1' - |
+  LC_ALL=C awk -v limit="$n" '
+    substr($0, 1, 3) == "+./" { print substr($0, 2); if (++hits >= limit) exit; next }
+    saved < limit { spare[++saved] = $0 }
     END { for (i = 1; i <= saved && hits + i <= limit; i++) print spare[i] }
   '
 }
@@ -49,7 +46,11 @@ export async function list(cwd, on, terms = []) {
   const limit = on ? (terms.length ? REMOTE_MATCHES : REMOTE_SAMPLE) : match.MOST;
   // Preserve strong filename or path matches even when many fuzzy matches
   // would otherwise use up the candidate limit first.
-  const preferred = on ? terms.reduce((a, b) => b.length > a.length ? b : a, "") : "";
+  const term = on ? terms.reduce((a, b) => b.length > a.length ? b : a, "") : "";
+  const literal = match.literalPattern(term);
+  const preferred = !term ? "" : term.includes("/")
+    ? `^(\\./.*${literal}.*)$`
+    : `^(\\./(?:.*/)?[^/]*${literal}[^/]*)$`;
   const args = ["-c", LIST, "go-to-file", String(limit + 1), String(on ? REMOTE_BYTES : BYTES), preferred, ...terms.map(match.pattern)];
   let done;
   try { done = await exec("sh", args, { cwd, on, timeout: TIMEOUT }); }
