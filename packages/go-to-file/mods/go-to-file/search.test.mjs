@@ -15,30 +15,76 @@ function fixture(t) {
 
 // Run the actual shell pipeline locally while passing a machine name to
 // exercise the remote limits. Count the bytes it would send over SSH.
-async function list(cwd, on, terms, env = process.env) {
-  let bytes;
+// `took`: how long the reply takes (ms), by the clock the listing reads.
+async function list(cwd, on, terms, { env = process.env, whole = false, took = 0 } = {}) {
+  let bytes, now = 0;
   const exec = async (command, args, options) => {
     const res = spawnSync(command, args, { cwd: options.cwd, env, encoding: "utf8", timeout: options.timeout });
     if (res.error) throw res.error;
     bytes = Buffer.byteLength(res.stdout);
+    now += took;
     return { code: res.status, stdout: res.stdout, stderr: res.stderr };
   };
-  const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, match }, ["list"]);
-  const result = await ops.list(cwd, on, terms);
+  const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, match, Date: { now: () => now } }, ["list"]);
+  const result = await ops.list(cwd, on, terms, whole);
   assert.equal(result.error, undefined, result.error);
   return { ...result, bytes };
 }
 
-test("remote inventory is bounded, while local inventory can list the whole project", async t => {
-  const root = fixture(t);
-  for (let i = 0; i < 90; i++) writeFileSync(join(root, `file-${i}`), "");
-  const remote = await list(root, "remote");
-  assert.equal(remote.paths.length, 64);
-  assert.equal(remote.cut, true);
-  assert.ok(remote.bytes <= 48 * 1024);
+// More files than a sample holds, in the order the listing sorts them.
+function many(root) {
+  const names = Array.from({ length: 2000 }, (_, i) => `file-${String(i).padStart(4, "0")}-${"x".repeat(40)}.txt`);
+  for (const name of names) writeFileSync(join(root, name), "");
+  return names;
+}
+
+test("a remote project starts as a sample, and is listed whole when asked or on this computer", async t => {
+  const root = fixture(t), names = many(root);
+  const sample = await list(root, "remote");
+  assert.ok(sample.paths.length > 0 && sample.paths.length < names.length);
+  // The first files by name, whatever order ripgrep found them in.
+  assert.deepEqual(sample.paths, names.slice(0, sample.paths.length));
+  assert.equal(sample.cut, true);
+  assert.ok(sample.bytes <= 48 * 1024);
+  const whole = await list(root, "remote", [], { whole: true });
+  assert.deepEqual(whole.paths, names);
+  assert.equal(whole.cut, false);
   const local = await list(root, null);
-  assert.equal(local.paths.length, 90);
+  assert.deepEqual(local.paths, names);
   assert.equal(local.cut, false);
+});
+
+test("the whole list is worth fetching only over a link fast enough for it", async t => {
+  const root = fixture(t);
+  many(root);
+  assert.equal((await list(root, "remote", [], { took: 100 })).fill, true);
+  assert.equal((await list(root, "remote", [], { took: 2000 })).fill, false);
+  // A project the sample holds whole has nothing more to fetch.
+  const small = fixture(t);
+  writeFileSync(join(small, "only.txt"), "");
+  const all = await list(small, "remote");
+  assert.equal(all.cut, false);
+  assert.equal(all.fill, false);
+});
+
+test("a sample without its count, or of a project too big to list, is not filled", async () => {
+  const sample = async stderr => {
+    const exec = async () => ({ code: 0, stdout: "\n\n./a.txt\n./b.txt\n\n", stderr });
+    const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, match, Date: { now: () => 0 } }, ["list"]);
+    return ops.list("/r", "remote");
+  };
+  const whole = await sample("go-to-file:all 2 14\n");
+  assert.equal(whole.cut, false);
+  assert.equal(whole.fill, false);
+  const more = await sample("go-to-file:all 900 40000\n");
+  assert.equal(more.cut, true);
+  assert.equal(more.fill, true);
+  const big = await sample(`go-to-file:all ${match.MOST + 1} 900000\n`);
+  assert.equal(big.cut, true);
+  assert.equal(big.fill, false);
+  const unknown = await sample("");
+  assert.equal(unknown.cut, true);
+  assert.equal(unknown.fill, false);
 });
 
 test("remote search preserves strong matches within the byte cap", async t => {
@@ -68,7 +114,7 @@ test("remote search preserves a Unicode case-insensitive filename behind the can
   mkdirSync(join(root, "z-nested"));
   for (let i = 0; i < 320; i++) writeFileSync(join(root, "a-fuzzy", `α-β-${i}.txt`), "");
   writeFileSync(join(root, "z-nested", "ΑΒ.txt"), "");
-  const found = await list(root, "remote", ["αβ.txt"], env);
+  const found = await list(root, "remote", ["αβ.txt"], { env });
   assert.equal(found.cut, true);
   assert.equal(found.paths.length, 256);
   const ranked = match.rank(match.index(found.paths), ["αβ.txt"]);
@@ -118,4 +164,80 @@ test("old replies do not replace the current query, and changing the line reuses
   inflight[1].resolve({ paths: ["new.txt"], cut: false });
   await settle();
   assert.equal(popup.rows[0].path, "new.txt");
+});
+
+// A popup whose listings are answered by hand: { popup, calls, timers, cx, settle, type }.
+function remotePopup(more = {}) {
+  const calls = [], timers = [];
+  const ops = {
+    list: (...args) => new Promise(resolve => calls.push({ args, resolve })),
+    key: () => "project", recent: () => [], under: (root, path) => `${root}/${path}`,
+  };
+  const popup = view(new URL("./main.js", import.meta.url), { match, ops });
+  const { cx, settle } = events();
+  cx.timer = { after: (_delay, fn) => timers.push(fn) };
+  let text = "";
+  Object.assign(popup, {
+    input: { value: () => text }, from: { cwd: "/r", on: "remote", file: null }, on: "remote", root: "/r",
+    turn: 0, at: 0, rows: [], lately: [], late: new Set(), scroll: { scroll_to_item() {} }, ...more,
+  });
+  // What is typed, and the pause after it.
+  const type = to => { text = to; popup.typed(cx); while (timers.length) timers.shift()(cx); };
+  // Let the VM-hosted view consume a reply.
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  return { popup, calls, timers, cx, settle, type, turn, says: () => popup.status(match.parse(text)) };
+}
+
+test("over a fast link the whole list follows the sample, and is then searched here", async () => {
+  const { popup, calls, cx, settle, type, turn, says } = remotePopup();
+  popup.load(cx);
+  calls[0].resolve({ root: "/r", paths: ["a.txt"], cut: true, fill: true });
+  await turn();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].args[2].length, 0);
+  assert.equal(calls[1].args[3], true);
+  // The machine is not asked while its list is on the way.
+  type("read");
+  assert.equal(calls.length, 2);
+  assert.equal(says(), "Looking…");
+  calls[1].resolve({ root: "/r", paths: ["a.txt", "src/reader.js", "src/readme.md"], cut: false });
+  await settle();
+  assert.equal(popup.cut, false);
+  assert.deepEqual(Array.from(popup.rows, r => r.path).sort(), ["src/reader.js", "src/readme.md"]);
+  type("readm");
+  assert.equal(calls.length, 2);
+  assert.equal(popup.rows[0].path, "src/readme.md");
+  assert.equal(says(), "1 match");
+});
+
+test("a whole list that does not come leaves the sample, and the machine is asked", async () => {
+  const { popup, calls, cx, settle, type, turn } = remotePopup();
+  popup.load(cx);
+  calls[0].resolve({ root: "/r", paths: ["a.txt"], cut: true, fill: true });
+  await turn();
+  type("read");
+  calls[1].resolve({ error: "Listing the files took too long" });
+  await turn();
+  assert.equal(popup.cut, true);
+  assert.equal(popup.error ?? null, null);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].args[2], ["read"]);
+  calls[2].resolve({ paths: ["src/readme.md"], cut: false });
+  await settle();
+  assert.equal(popup.rows[0].path, "src/readme.md");
+});
+
+test("the last answer stays on screen while the next is awaited", async () => {
+  const sample = match.index(["a.txt", "b.txt"]);
+  const { popup, calls, settle, type, says } = remotePopup({ ix: sample, pool: sample, cut: true });
+  type("re");
+  calls[0].resolve({ paths: ["src/reader.js", "src/readme.md", "src/render.js"], cut: false });
+  await settle();
+  assert.equal(popup.rows.length, 3);
+  assert.equal(says(), "3 matches");
+  // One more letter: narrowed at once from the answer at hand, and the machine is asked again.
+  type("rea");
+  assert.deepEqual(Array.from(popup.rows, r => r.path).sort(), ["src/reader.js", "src/readme.md"]);
+  assert.equal(says(), "Looking…");
+  assert.deepEqual(calls[1].args[2], ["rea"]);
 });
