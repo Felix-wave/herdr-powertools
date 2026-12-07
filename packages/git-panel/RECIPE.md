@@ -10,13 +10,15 @@ Put the graph above a resizable detail area in the right panel. Draw branch lane
 
 ## How it behaves
 
-Follow the focused pane's repository, with a chooser for repositories inside it or enclosing it. Page history in groups of 1,000. Click to inspect, double-click a branch to switch, and right-click for actions on that exact reference or file. The current branch and the **Git: Switch Branch** palette entry open a picker with a name filter, tip subjects and tracking counts. Arrow keys move the selection and Enter switches or goes to the branch's open checkout. Stage with +, unstage with −, and commit with Cmd+Enter. Show the number of files on the commit button. With nothing staged, **Commit all** includes all changes. Discard saves a recoverable stash. Persist commit drafts per machine and resolved worktree. If the user edits while the message writer is running, show **Use generated message** for that worktree.
+Follow the focused pane's repository, with a chooser for repositories inside it or enclosing it. Page history in groups of 1,000. Click to inspect, double-click a branch to switch, and right-click for actions on that exact reference or file. Shift-click or Cmd-click a second commit to list the files that differ between the two, older commit first, and mark the two rows from and to. **Compare with Selected Commit** in a commit's menu does the same and opens the first file in Git Diff. Say when the two are on separate lines of history. The current branch and the **Git: Switch Branch** palette entry open a picker with a name filter, tip subjects and tracking counts. Arrow keys move the selection and Enter switches or goes to the branch's open checkout. Stage with +, unstage with −, and commit with Cmd+Enter. Show the number of files on the commit button. With nothing staged, **Commit all** includes all changes. Discard saves a recoverable stash. Persist commit drafts per machine and resolved worktree. If the user edits while the message writer is running, show **Use generated message** for that worktree.
 
 Open a failed commit run or PR check on request. For GitHub Actions, show the failed jobs, step names and a bounded log with Copy log. Offer the original URL when GitHub cannot supply the log or the provider hosts its own check.
 
 Offer **Discard All…** in the Uncommitted changes row's right-click menu and in the menu of each file in its changes list. Ask first and save staged and unstaged changes in one recovery stash. Include untracked files in that stash only if the user checks **Also remove untracked files**. Leave ignored files alone.
 
 Offer **Review branch…** on a branch in Refs and on the current repository. Let the reader filter local and remote base refs and open a committed branch comparison in the tab’s Git Diff pane.
+
+Offer **Open History** in the menu of a file Git has. It lists the commits that changed the file in the tab's Git Diff pane, at the selected commit.
 
 ## Built from
 
@@ -26,7 +28,7 @@ Install `mods/git-panel/` and point the existing `changes` block at `git-panel` 
 
 ## Watch out
 
-Before a write, recheck HEAD and the selected reference or stash. Pull fast-forward only. Preserve staged and unstaged changes in a discarded file's stash. Treat filenames as literal Git pathspecs. Pause background reads while the panel is hidden or Herdr is inactive.
+Before a write, recheck HEAD and the selected reference or stash. Pull fast-forward only. Preserve staged and unstaged changes in a discarded file's stash. Treat filenames as literal Git pathspecs. End each record of the log, the refs and the stashes with a NUL, and keep a row only when its IDs are full commit IDs: a commit subject can hold any other separator. Pause background reads while the panel is hidden or Herdr is inactive.
 
 ## Done when
 

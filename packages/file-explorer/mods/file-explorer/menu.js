@@ -1,7 +1,8 @@
 // The panel's right-click menu, opened as a popup with props { menu: { root, on, path, dir,
-// project, repo, tab, diff } }. `path` (under root) is the file or folder clicked, null for the header or
+// project, repo, tab, diff, history } }. `path` (under root) is the file or folder clicked, null for the header or
 // the room under the list. `project` is the repo's top folder, else the panel's own; `repo` only the former.
-// `diff` names a changed file by its own checkout root and Git-relative path.
+// `diff` names a changed file by its own checkout root and Git-relative path, and `history` a
+// file git has, the same way.
 // ↑/↓ move, Enter runs, Esc closes. Drawn like Herdr's own menu.
 
 import { div, svg } from "gpui-kit";
@@ -20,10 +21,10 @@ const ICON = {
   open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
   file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
-  find: "mods/workspace-chrome/search.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
+  find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
 };
 
-// Rows: { label, icon, act, rule? (a line above) } and { section, rule? } (a heading, not a choice).
+// Rows: { label, icon, act(cx), rule? (a line above) } and { section, rule? } (a heading, not a choice).
 function rows(m, apps, diffInstalled) {
   const out = [];
   const opening = (target) => external.choices(apps, target).map(({ id, label }) => ({
@@ -46,10 +47,21 @@ function rows(m, apps, diffInstalled) {
     setShared(`${SEARCH}.ask`, { folder: folder ? ops.under(m.root, folder) : m.root, on: m.on ?? null, at: Date.now() });
     run(`${SEARCH}.open`);
   } });
+  // The path as text, as Search's menu words and copies it: written here, with the click's `cx`,
+  // on every system and for every machine. Its own group, apart from Copy (the file itself).
+  const copyPath = (path, relative, rule) => ({
+    label: relative ? "Copy Relative Path" : "Copy Path", icon: "copy", rule,
+    act: (cx) => ops.copyPath(cx, m.root, path, relative),
+  });
   const share = ops.canShare(m.on);
   if (m.path) {
     const name = ops.base(m.path), abs = ops.under(m.root, m.path);
     const actions = opening({ path: abs, dir: m.dir });
+    // The commits that changed the file, in the diff pane: under Open Diff, when there is one.
+    if (!m.dir && m.tab && m.history && diffInstalled) actions.unshift({
+      label: "Open History", icon: "history",
+      act: () => ops.openPane(DIFF, m.tab, { root: m.history.root, on: m.on ?? null, source: { kind: "history", path: m.history.path } }),
+    });
     if (!m.dir && m.tab && m.diff && diffInstalled) actions.unshift({
       label: "Open Diff", icon: "diff",
       act: () => ops.openPane(DIFF, m.tab, { ...m.diff, on: m.on ?? null, source: { kind: "work" } }),
@@ -65,12 +77,13 @@ function rows(m, apps, diffInstalled) {
       // Into the folder clicked, or next to the file clicked.
       out.push(paste(m.dir ? m.path : ops.parent(m.path)), add(m.dir ? m.path : ops.parent(m.path)));
     }
+    out.push(copyPath(m.path, false, true), copyPath(m.path, true));
     if (ops.canTrash(m.on)) out.push({
-      label: "Move to Trash…", icon: "trash", rule: true,
+      label: `Move to ${ops.trashName()}…`, icon: "trash", rule: true,
       act: () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 176, props: { confirm: {
-        title: `Move “${name}” to the Trash?`,
-        detail: m.dir ? "The folder and everything in it go to the Trash. You can put them back from there." : "You can put it back from the Trash.",
-        button: "Move to Trash",
+        title: `Move “${name}” to the ${ops.trashName()}?`,
+        detail: m.dir ? `The folder and everything in it go to the ${ops.trashName()}. You can put them back from there.` : `You can put it back from the ${ops.trashName()}.`,
+        button: `Move to ${ops.trashName()}`,
         request: { op: "trash", root: m.root, on: m.on, from: m.path },
       } } }),
     });
@@ -78,10 +91,11 @@ function rows(m, apps, diffInstalled) {
   const project = m.project ? opening({ path: m.project, dir: true }) : [];
   if (project.length) out.push({ section: `Project · ${ops.base(m.project)}`, rule: Boolean(m.path) }, ...project);
   // Nothing clicked (the header, the room under the list): the folder shown takes what is new,
-  // and the paste.
+  // and the paste. Its path can be copied; a relative one would be empty.
   if (!m.path && m.root) {
     out.push({ section: ops.base(m.root), rule: out.length > 0 }, ...create(""), find(""));
     if (share) out.push(paste(""), add(""));
+    out.push(copyPath("", false, true));
   }
   if (apps?.settingsInstalled) out.push({ label: "Configure external apps…", icon: "settings", rule: true,
     act: () => run("mod.open", { name: "powertools-settings" }) });
@@ -98,7 +112,7 @@ export default class Menu {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const menu = props()?.menu;
-    if (menu?.tab && menu.diff) cx.spawn(async (cx) => {
+    if (menu?.tab && (menu.diff || menu.history)) cx.spawn(async (cx) => {
       this.diffInstalled = await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`).then(text => text != null, () => false);
       this.at = 0;
       cx.notify();
@@ -115,9 +129,10 @@ export default class Menu {
     const p = props() ?? {};
     const list = rows(p.menu ?? {}, this.apps, this.diffInstalled);
     const choices = list.filter((r) => r.act);
-    const choose = (r) => {
+    // `cx`: the click's or the key's, for what is done at once (the clipboard's text).
+    const choose = (r, cx) => {
       closeOverlay(p.overlay);
-      r.act();
+      r.act(cx);
     };
     const draw = (r, i) =>
       v_flex()
@@ -135,7 +150,7 @@ export default class Menu {
             .text_color(t.foreground)
             .when(choices[this.at] === r, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click(() => choose(r))
+            .on_click((_e, cx) => choose(r, cx))
             .child(svg(ICON[r.icon]).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(r.label)));
     const long = list.reduce((h, r) => h + (r.rule ? 9 : 0) + (r.section ? 24 : ROW), 10) > 620;
@@ -151,7 +166,7 @@ export default class Menu {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % choices.length;
         else if (e.key === "up") this.at = (this.at + choices.length - 1) % choices.length;
-        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at]); }
+        else if (e.key === "enter") { if (choices[this.at]) choose(choices[this.at], cx); }
         else if (e.key === "escape") closeOverlay(p.overlay);
         else return;
         if (long && (e.key === "up" || e.key === "down")) this.scroll.scroll_to_item(list.indexOf(choices[this.at]));

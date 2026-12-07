@@ -1,6 +1,10 @@
 # Herdr Power Tools
 
-Keep an agent's terminal, the file it is changing, and the Git diff side by side in [Herdr](https://herdr.dev). Install the whole workspace or pick the tools you need.
+## Stay close to the code while agents write it.
+
+Power Tools adds an editor, project search and Git review to [Herdr](https://herdr.dev), so you can stop switching to VS Code to see what the agents did. Install the whole workspace or pick the tools you need.
+
+It is not an IDE. It covers what a session with an agent needs: reading the code, reviewing the change, making a small fix and committing it. If you write most of your code by hand, keep your IDE open. If you never read what an agent writes, you won't need this.
 
 ![Herdr Power Tools showing a weekly usage forecast, project folders and a Git graph](docs/images/power-tools.webp)
 
@@ -97,6 +101,7 @@ See each space’s branch, agents and containers. Drag a space into a folder and
 
 - **From a terminal:** Cmd-click `src/app.ts:42:7` and it opens at that line and column.
 - **Previews:** Markdown, images, PDF, CSV, SVG and HTML, with file details in the footer.
+- **Two files at once:** <kbd>Cmd</kbd>+<kbd>\\</kbd> or a dragged tab puts a file on a second side, beside the first or under it. Markdown can show its preview there while you type.
 - **Since the last commit:** a strip beside the text marks the lines added, changed and deleted.
 - **The usual tools:** find and replace, several cursors, line and comment commands.
 
@@ -172,6 +177,7 @@ All in `keys.json`. A feature's page says what each key does; this is what to co
 | For | Copy |
 |---|---|
 | Undo in the Files panel | `"cmd-z": "file-explorer.undo"` in `global` |
+| Copy Path and Copy Relative Path in the Files panel | the section `mod:file-explorer` |
 | The editor | the sections `mod:file-editor` and `mod:file-editor > Input`, plus `cmd-shift-e` from `global` to toggle its pane with the Power Tools tab bar |
 | Git Panel | `ctrl-cmd-g` from `global` to toggle Git with the Power Tools tab bar |
 | Project Search | the sections `mod:project-search` and `mod:project-search > Input`, and `cmd-shift-f`, `f4`, `shift-f4` from `global` |
@@ -231,6 +237,15 @@ The feature recipes explain where to place the mods and which companion tools th
 
 Open **Packages** and choose **Update all** to update installed mods and layouts. Newly added tools and future shortcut changes are handled separately. To see daily update status, add a layout block with `{"mod":"pkg","props":{"bar":true}}`.
 
+**On Windows.** These notes come from a report on Windows 11 with Herdr 0.1.20 ([#14](https://github.com/stefanoginella/herdr-powertools/issues/14)); I have no Windows machine to try them on. Run the scripts above in Git Bash, with `py -3` in place of `python3`, which on Windows is often only the Microsoft Store's alias. `jq` and ripgrep install with winget (`jqlang.jq`, `BurntSushi.ripgrep.MSVC`). The `file-explorer` package takes about ten minutes, because its roughly 1,280 files are fetched one by one. Spotify Mini works on macOS only, and the layout does without its package (see the dependencies below).
+
+**On Windows, from a clone.** Install [Git for Windows](https://git-scm.com/download/win), Node.js and ripgrep (`rg.exe` on the PATH; winget's `BurntSushi.ripgrep.MSVC`, or the zip from its releases where there is no winget), start Herdr once, then from a clone of this repository run `py -3 docs\install-windows.py`. It copies every mod but Spotify Mini into the Herdr home, adds `keys.windows.json`'s shortcuts where your `keys.json` has the key free (the old file is kept as `keys.json.bak-powertools`), checks each mod and switches to the layout. Run it again after a `git pull`. On Windows:
+
+- The mods run their file and Git scripts with Git for Windows' `sh.exe`: Herdr's own `exec` finds no `sh` on the Windows PATH (`sh.js`).
+- Move to Recycle Bin, its undo, and Copy and Paste of files go through File Explorer's Recycle Bin and clipboard. On a drive with no Recycle Bin (a network drive, a USB stick) Move to Recycle Bin refuses, rather than have Windows delete the file for good, and a file too big for the bin gets Windows' own question, as in File Explorer.
+- The shortcuts are `keys.windows.json`: Alt+O Go to File, Alt+E Editor, Alt+G Git, Alt+Shift+F Search (F4 and Shift+F4 step through matches), Alt+Shift+U Usage, Ctrl+Shift+H hide names, Alt+Shift+Left and Right Back and Forward, Alt+Shift+Z undo in Files, Alt+Shift+C and Alt+Shift+R Copy Path and Copy Relative Path in Files, Alt+Shift+1 to 9 an agent, Alt+Q Quick Actions; in the editor Ctrl+S, Ctrl+F, Ctrl+H, F3, Ctrl+D and the rest as in VS Code. Ctrl+Enter commits in the Git panel. Herdr's own Windows keys are left as they are.
+- Not on Windows yet: the editor's image and PDF previews and the pictures in Markdown previews (they run `mktemp`, `rm`, `find` and `sh` directly), and Hide Names showing names again when Herdr starts (its check uses `ps`): names hidden when Herdr closed stay hidden until you switch them back.
+
 ### Dependencies and layout placement
 
 - The collection was built against Herdr 0.1.20. The layout needs 0.1.19 or later (its options and the program-colored tabs and pane headers).
@@ -238,6 +253,7 @@ Open **Packages** and choose **Update all** to update installed mods and layouts
 - `project-search` and `go-to-file` need [ripgrep](https://github.com/BurntSushi/ripgrep) (`brew install ripgrep`), also on another machine whose project is searched. `agent-usage` needs `node`. The Git panel's GitHub marks need [`gh`](https://cli.github.com), and its message writer `claude` or `codex`.
 - `editor-links` is turned on by the layout's `"link_handlers": ["editor-links"]` (Herdr adds it to a layout of your own the first time it sees the mod).
 - `go-to-file` and the `agent-usage` dialog are in no layout: their keys open them.
+- `spotify-mini` works on macOS only. The layout does without it: leave the package out and the status row has nothing in its place, with the layout's **Spotify Mini** switch in Settings → Look off. I tried that on a Mac without the package, not on Windows or Linux. On a Mac the same switch takes Spotify Mini out of the status row.
 - The four hide names mods, `spaces-sidebar`, `mark-agents-unread` and `agent-usage` share the mode: with only some of them, only those hide their names. `hide-names` holds the command that switches it.
 
 To place an individual mod in your layout, set the `spaces` block to `{ "mod": "spaces-sidebar" }`, the `agents` block to `{ "mod": "mark-agents-unread" }`, the `files` block to `{ "mod": "file-explorer" }`, or the `changes` block to `{ "mod": "git-panel" }`. The usage widget takes a 62 px block with `{ "mod": "agent-usage", "props": { "role": "side" } }`. As shown in `herdr-powertools.json`, `project-search` needs the panel and an always-visible block with props `{ "keys": true, "show": { ... } }`. That block can be 0 px tall and handles Cmd+Shift+F. Clone a shipped layout before editing it.
@@ -265,7 +281,7 @@ python3 docs/sync-mods.py
 
 The `packages/`, `docs/` and other repository files left in the home can then be deleted.
 
-To keep those copies in step with git, turn on the repository's hooks once in each clone: `git config core.hooksPath .githooks`. After a pull, a checkout or a rebase they sync the home. Before a push they check that the home holds what the checkout does (`python3 docs/sync-mods.py --check`), that shared helper copies match (`python3 docs/check-shared.py`), that the tests of every package the push changes pass, and that the gallery files are up to date; `git push --no-verify` skips the checks.
+To keep those copies in step with git, turn on the repository's hooks once in each clone: `git config core.hooksPath .githooks`. After a pull, a checkout or a rebase they sync the home. Before a push they check that the home holds what the checkout does (`python3 docs/sync-mods.py --check`), that shared helper copies match (`python3 docs/check-shared.py`), that the tests of every package the push changes pass, and that the gallery files are up to date; `git push --no-verify` skips the checks. The home holds the main checkout's copies: in a linked worktree (`git worktree add`) the hooks neither sync it nor compare it, unless `POWERTOOLS_SYNC=1` is set.
 
 The gallery check needs Pillow. Set it up once from the repository root so Herdr and your terminal use the same Python for the gallery check.
 

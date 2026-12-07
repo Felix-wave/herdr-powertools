@@ -2,6 +2,7 @@
 
 import { exec, shared, setShared } from "herdr";
 import * as match from "./match.js";
+import { sh } from "./sh.js";
 
 // How long a listing may take, and the most it may say, in bytes.
 const TIMEOUT = 10000, BYTES = 4000000;
@@ -53,7 +54,7 @@ sample() {
     END { printf "go-to-file:all %d %d\\n", NR, bytes | "cat 1>&2" }
   '
 }
-{ printf '%s\\n%s\\n' "$top" "$pre"; rg --files --hidden --glob '!.git' ./ 2>/dev/null | narrow "$@" | take | order | sample; echo; } | head -c "$c"`;
+{ printf '%s\\n%s\\n' "$top" "$pre"; rg --files --hidden --glob '!.git' --path-separator / ./ 2>/dev/null | narrow "$@" | take | order | sample; echo; } | head -c "$c"`;
 
 // Whether the whole list, of `all` bytes, is worth fetching after a sample of `got` bytes
 // that took `ms`. The sample's time is mostly the round trip on a fast link, so this takes
@@ -79,7 +80,7 @@ export async function list(cwd, on, terms = [], whole = false) {
   const args = ["-c", LIST, "go-to-file", String(limit + 1), String(bytes), preferred, sample ? String(REMOTE_SAMPLE) : "", ...terms.map(match.pattern)];
   const began = Date.now();
   let done;
-  try { done = await exec("sh", args, { cwd, on, timeout: TIMEOUT }); }
+  try { done = await sh(args, { cwd, on, timeout: TIMEOUT }); }
   catch (e) {
     const said = String(e?.message ?? e);
     return { error: /tim(ed|e) ?out|took longer than/i.test(said) ? "Listing the files took too long" : said };

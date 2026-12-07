@@ -25,7 +25,9 @@ async function list(cwd, on, terms, { env = process.env, whole = false, took = 0
     now += took;
     return { code: res.status, stdout: res.stdout, stderr: res.stderr };
   };
-  const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, match, Date: { now: () => now } }, ["list"]);
+  // sh.js runs `sh` through exec, as here, except on Windows (sh.test.mjs covers that).
+  const sh = (args, options) => exec("sh", args, options);
+  const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, sh, match, Date: { now: () => now } }, ["list"]);
   const result = await ops.list(cwd, on, terms, whole);
   assert.equal(result.error, undefined, result.error);
   return { ...result, bytes };
@@ -70,7 +72,8 @@ test("the whole list is worth fetching only over a link fast enough for it", asy
 test("a sample without its count, or of a project too big to list, is not filled", async () => {
   const sample = async stderr => {
     const exec = async () => ({ code: 0, stdout: "\n\n./a.txt\n./b.txt\n\n", stderr });
-    const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, match, Date: { now: () => 0 } }, ["list"]);
+    const sh = (args, options) => exec("sh", args, options);
+    const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, sh, match, Date: { now: () => 0 } }, ["list"]);
     return ops.list("/r", "remote");
   };
   const whole = await sample("go-to-file:all 2 14\n");

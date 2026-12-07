@@ -14,6 +14,9 @@
 //   rangeView()  the range's figures, its bars and the three columns, for one range and filter
 //   yearView()   the calendar of the last 53 weeks and its records
 //
+// A row of a plugin eval run (`where: "eval"`) is its project's like any other, may have a cost
+// and no tokens, and is not Claude's transcripts (firstClaude).
+//
 // Every part of a v2 or v3 document (top, recent, limits.*.weeks, took.docker) is optional: an
 // older document leaves that part out. The results are plain data, small enough to keep as the
 // snapshot shown at the next open.
@@ -38,6 +41,9 @@ export const YEAR_WEEKS = 53;
 // Folders whose projects are summed as one row.
 const SCRATCH = ["/private/tmp/", "/private/var/", "/tmp/", "/var/folders/"];
 export const SCRATCH_KEY = "scratch";
+// The `box` of a machine's plugin eval runs in Machines: listed under it as a container is. No
+// container's name has a NUL.
+export const EVAL_BOX = "\u0000evals";
 
 export const RANGES = [
   { id: "day", label: "24 hours", title: "Last 24 hours", before: "the day before", empty: "Nothing ran in the last 24 hours." },
@@ -89,9 +95,39 @@ export function monday(ms) {
 }
 const round2 = (v) => Math.round(v * 100) / 100;
 
-function scratch(p) { return SCRATCH.some((s) => p.startsWith(s) || p === s.slice(0, -1)); }
+function scratch(p) { return SCRATCH.some((s) => p.startsWith(s) || p === s.slice(0, -1)) || WIN_SCRATCH.test(p); }
+// Windows: the system's and the programs' folders, and the user's temporary folder.
+const WIN_SCRATCH = /^[a-z]:\/(windows|program files( \(x86\))?|users\/[^/]+\/appdata\/local\/temp)(\/|$)/i;
+// A Windows path: a drive letter, then a slash either way (C:\Users\me\app). Only these are
+// rewritten: on macOS and Linux a backslash is a legal character in a folder's name.
+const WIN_PATH = /^[a-z]:[\\/]/i;
+// A Windows path the way the rest reads paths: "/" between its parts, the drive letter upper case.
+function slashes(p) { return WIN_PATH.test(p) ? p[0].toUpperCase() + p.slice(1).replace(/\\/g, "/") : p; }
+// What two paths are compared by: a Windows folder is the same in any case (C:/Code, c:/code).
+function fold(p) { return WIN_PATH.test(p) ? p.toLowerCase() : p; }
+// The home folder or above it, too wide to be a project: /Users/me, /home/me. On Windows the
+// drive's root, C:/Users and C:/Users/me, so D:/app is a project, as /Volumes/Ext/app is on a Mac.
+function homeLike(p) {
+  if (!WIN_PATH.test(p)) return p.split("/").filter(Boolean).length <= 2;
+  return /^[a-z]:\/?$/i.test(p) || /^[a-z]:\/users(\/[^/]+)?\/?$/i.test(p);
+}
 function base(p) { const s = p.replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i >= 0 ? s.slice(i + 1) || s : s; }
 function parent(p) { const s = p.replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? base(s.slice(0, i)) : ""; }
+// The folders above a project, the nearest first: /one/code/app gives ["code", "one"].
+function above(p) { return p.replace(/\/+$/, "").split("/").slice(0, -1).filter(Boolean).reverse(); }
+// A folder's name as two projects' folders are compared by: on Windows the same in any case.
+function same(x, s) { return WIN_PATH.test(x.path) ? s.toLowerCase() : s; }
+// What tells projects of one name on one machine apart: for each, the folders above it, as few
+// as make them all differ ("one/code" and "two/code" for /one/code/app and /two/code/app), the
+// same number for each, or all a shorter path has. Two paths that differ only by a slash at the
+// end or a doubled one are two projects with the same folders, and get the same mark.
+function apart(list) {
+  const ups = list.map((x) => above(x.path));
+  const most = Math.max(...ups.map((u) => u.length));
+  let n = 1;
+  while (n < most && new Set(ups.map((u, i) => same(list[i], u.slice(0, n).join("/")))).size < list.length) n++;
+  return ups.map((u) => u.slice(0, n).reverse().join("/"));
+}
 
 // docs: [{ machine: null | name, doc }], every one that answered.
 export function prepare(docs, now) {
@@ -106,11 +142,12 @@ export function prepare(docs, now) {
   };
   const projects = new Map();
   const project = (m, p) => {
+    p = slashes(p);
     if (scratch(p)) {
       if (!projects.has(SCRATCH_KEY)) projects.set(SCRATCH_KEY, { key: SCRATCH_KEY, name: "Other folders", dim: "", path: null, machine: null });
       return SCRATCH_KEY;
     }
-    const key = `${m ?? ""}\n${p}`;
+    const key = `${m ?? ""}\n${fold(p)}`;
     if (!projects.has(key)) projects.set(key, { key, name: base(p) || p, dim: "", path: p, machine: m, parent: parent(p) });
     return key;
   };
@@ -132,12 +169,14 @@ export function prepare(docs, now) {
       const p = project(machine, r.project ?? "");
       const dm = day(r.d);
       if (firstDay === null || dm < firstDay) firstDay = dm;
-      if (r.agent === "claude" && (firstClaude === null || dm < firstClaude)) firstClaude = dm;
+      // A plugin eval's result is no transcript: Claude's record starts with the transcripts.
+      const ev = r.where === "eval";
+      if (r.agent === "claude" && !ev && (firstClaude === null || dm < firstClaude)) firstClaude = dm;
       const tok = [r.in ?? 0, r.out ?? 0, r.cw ?? 0, r.cr ?? 0];
       const priced = typeof r.cost === "number";
       rows.push({
         t: r.h === null || r.h === undefined ? null : hour(r.d, r.h), day: dm, a: r.agent, m: machine,
-        box: r.where === "container" ? (r.box ?? "container") : null, p, model: r.model ?? "unknown", sub: !!r.sub,
+        box: r.where === "container" ? (r.box ?? "container") : null, ev, p, model: r.model ?? "unknown", sub: !!r.sub,
         n: r.n ?? 0, cost: priced ? r.cost : 0, priced, est: priced && r.cost > 0 && r.est === true ? r.cost : 0,
         // Tokens: input (uncached, for both agents: the collector takes Codex's cached input out of
         // its input), output, cache write, cache read; T is their total.
@@ -170,9 +209,9 @@ export function prepare(docs, now) {
   const other = new Map();
   const list = [...projects.values()].filter((x) => x.key !== SCRATCH_KEY);
   for (const x of list) {
-    const home = x.path.split("/").filter(Boolean).length <= 2;
-    const base = x.path.replace(/\/+$/, "") + "/";
-    const children = list.filter((y) => y !== x && y.machine === x.machine && y.path.startsWith(base) && !y.path.slice(base.length).includes("/")).length;
+    const home = homeLike(x.path);
+    const base = fold(x.path).replace(/\/+$/, "") + "/";
+    const children = list.filter((y) => y !== x && y.machine === x.machine && fold(y.path).startsWith(base) && !y.path.slice(base.length).includes("/")).length;
     if (home || children >= 2) other.set(x.key, SCRATCH_KEY);
   }
   if (other.size) {
@@ -186,13 +225,28 @@ export function prepare(docs, now) {
     recent.clear();
     for (const [k, v] of merged) recent.set(k, v);
   }
-  // A name shared by two projects gets its parent folder, or its machine, beside it.
+  // A name shared by two projects gets what tells them apart beside it: the parent folder when
+  // every parent differs. Else, for those on one machine, as many folders above as differ (`dim`),
+  // and the machine when they are not all on one (`far`, set only here). The machine is named by
+  // the dialog, which knows what this computer is called, so no name of it is written here.
   const byName = new Map();
-  for (const pr of projects.values()) { const l = byName.get(pr.name) ?? []; l.push(pr); byName.set(pr.name, l); }
+  for (const pr of projects.values()) {
+    // "Other folders" has no path, so it gets no mark and is compared with nothing.
+    if (pr.key === SCRATCH_KEY) continue;
+    const l = byName.get(pr.name) ?? []; l.push(pr); byName.set(pr.name, l);
+  }
+  const others = projects.get(SCRATCH_KEY)?.name;
   for (const l of byName.values()) {
-    if (l.length < 2) continue;
-    const parents = new Set(l.map((x) => x.parent));
-    for (const x of l) x.dim = parents.size === l.length ? x.parent : (x.machine ?? "this Mac");
+    // A folder that is itself named "Other folders" shares its name with that row, also alone.
+    if (l.length + (l[0].name === others ? 1 : 0) < 2) continue;
+    if (new Set(l.map((x) => same(x, x.parent))).size === l.length) { for (const x of l) x.dim = x.parent; continue; }
+    const far = new Set(l.map((x) => x.machine)).size > 1;
+    const byMachine = new Map();
+    for (const x of l) { const near = byMachine.get(x.machine) ?? []; near.push(x); byMachine.set(x.machine, near); }
+    for (const near of byMachine.values()) {
+      const marks = near.length > 1 ? apart(near) : [""];
+      near.forEach((x, i) => { x.dim = marks[i]; x.far = far; });
+    }
   }
   top.sort((a, b) => b.tok - a.tok);
   // blocked: OrbStack's volumes did not answer on some machine (collector v1).
@@ -501,12 +555,14 @@ export function rangeView(data, id, filter, now, claims) {
   const biggest = cands.filter((s, i) => s.tok >= avg || i < SESSIONS_LEAST).slice(0, SESSIONS_MOST)
     .map((s) => ({ p: s.p, agent: s.agent, title: s.title, last: s.last, tok: s.tok, cost: s.cost === null ? null : round2(s.cost), est: round2(s.est), sub: s.sub }));
 
-  // Machines: each machine's own folders, then its dev containers, one row a container project.
+  // Machines: each machine's own folders, then its dev containers, one row a container project,
+  // and its plugin eval runs as one row (EVAL_BOX), ordered among them.
   const mm = new Map();
   for (const r of mine) {
-    const k = `${r.m ?? ""}\n${r.box ?? ""}`;
+    const box = r.ev ? EVAL_BOX : r.box;
+    const k = `${r.m ?? ""}\n${box ?? ""}`;
     let m = mm.get(k);
-    if (!m) { m = { m: r.m ?? "", box: r.box, T: 0, cost: 0, est: 0, n: 0 }; mm.set(k, m); }
+    if (!m) { m = { m: r.m ?? "", box, T: 0, cost: 0, est: 0, n: 0 }; mm.set(k, m); }
     m.T += r.T; m.cost += r.cost; m.n += r.n; m.est += r.est;
   }
   const hostOf = new Map();

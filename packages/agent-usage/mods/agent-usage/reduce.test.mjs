@@ -2,7 +2,7 @@
 // What the dashboard works out, on a small made-up answer of collect.mjs from two machines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepare, weekView, rangeView, yearView, modelName, dayString, burning, tokens, weekSpan, SCRATCH_KEY } from './reduce.js';
+import { prepare, weekView, rangeView, yearView, modelName, dayString, burning, tokens, weekSpan, SCRATCH_KEY, EVAL_BOX } from './reduce.js';
 
 const H = 3_600_000;
 const now = new Date(2026, 10, 24, 18, 30).getTime(); // Tue 24 Nov, 18:30 local
@@ -59,7 +59,66 @@ test('scratch folders are one project; a name two machines share gets the machin
   assert.ok(data.projects[SCRATCH_KEY]);
   const as = Object.values(data.projects).filter((p) => p.name === 'a');
   assert.equal(as.length, 2);
-  assert.deepEqual(as.map((p) => p.dim).sort(), ['server', 'this Mac']);
+  // The dialog names the machine (`far`): it knows what this computer is called, and no name of
+  // it is written here.
+  assert.deepEqual(as.map((p) => [p.machine, p.dim, p.far]), [[null, '', true], ['server', '', true]]);
+});
+
+// The mark beside each project of a name, as [path, folders, machine shown], for rows on machines.
+const marks = (...docs) => {
+  const d = prepare(docs.map(([machine, ...paths]) => ({ machine, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: paths.map((project) => row({ d: day(0), h: 10, project })) } })), now);
+  return Object.values(d.projects).filter((p) => p.key !== SCRATCH_KEY).map((p) => [p.machine, p.path, p.dim, p.far ?? false]);
+};
+
+test('two projects of one name: the parent folder where every parent differs', () => {
+  assert.deepEqual(marks([null, '/srv/work/app', '/srv/play/app', '/srv/play/site']),
+    [[null, '/srv/work/app', 'work', false], [null, '/srv/play/app', 'play', false], [null, '/srv/play/site', '', false]]);
+  // Also on two machines: the folders tell them apart, so no machine is named.
+  assert.deepEqual(marks([null, '/srv/work/app'], ['server', '/srv/play/app']),
+    [[null, '/srv/work/app', 'work', false], ['server', '/srv/play/app', 'play', false]]);
+});
+
+test('two projects of one name and one parent on this computer: the folders above, as far as they differ', () => {
+  // Issue #27: both were marked "this Mac", on Windows too.
+  assert.deepEqual(marks([null, 'C:\\one\\code\\app', 'C:\\two\\code\\app']),
+    [[null, 'C:/one/code/app', 'one/code', false], [null, 'C:/two/code/app', 'two/code', false]]);
+  assert.deepEqual(marks([null, '/srv/one/code/app', '/srv/two/code/app']),
+    [[null, '/srv/one/code/app', 'one/code', false], [null, '/srv/two/code/app', 'two/code', false]]);
+  // As few folders as make all of them differ, the same number for each, up to the root or the drive.
+  assert.deepEqual(marks([null, '/a/x/y/code/app', '/b/x/y/code/app', '/b/x/z/code/app']).map((m) => m[2]),
+    ['a/x/y/code', 'b/x/y/code', 'b/x/z/code']);
+  assert.deepEqual(marks([null, '/srv/code/app', '/srv/old/code/app']).map((m) => m[2]), ['srv/code', 'old/code']);
+  assert.deepEqual(marks([null, 'C:\\code\\app', 'D:\\code\\app']).map((m) => m[2]), ['C:/code', 'D:/code']);
+  // A Windows folder is the same in any case, so "Code" and "code" tell nothing apart.
+  assert.deepEqual(marks([null, 'C:\\One\\Code\\app', 'C:\\two\\code\\app']).map((m) => m[2]), ['One/Code', 'two/code']);
+  // On macOS and Linux they are two folders.
+  assert.deepEqual(marks([null, '/srv/Code/app', '/srv/code/app']).map((m) => m[2]), ['Code', 'code']);
+});
+
+test('projects of one name on several machines: the machine, and the folders only where one machine has two', () => {
+  assert.deepEqual(marks([null, '/srv/one/code/app', '/srv/two/code/app'], ['server', '/home/u/code/app']), [
+    [null, '/srv/one/code/app', 'one/code', true], [null, '/srv/two/code/app', 'two/code', true], ['server', '/home/u/code/app', '', true]]);
+  // The same two folders on two machines: neither part alone tells the four apart.
+  const four = marks([null, '/srv/one/code/app', '/srv/two/code/app'], ['server', '/srv/one/code/app', '/srv/two/code/app']);
+  assert.deepEqual(four.map((m) => [m[0], m[2], m[3]]), [[null, 'one/code', true], [null, 'two/code', true], ['server', 'one/code', true], ['server', 'two/code', true]]);
+  assert.equal(new Set(four.map((m) => m[0] + '|' + m[2])).size, 4);
+});
+
+test('a folder named "Other folders" beside the scratch row: no mark for the row, and nothing thrown', () => {
+  // The scratch row has no path. It was grouped by its name with the folders of that name.
+  const d = prepare([
+    { machine: null, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: ['/private/tmp/x', '/srv/a/x/Other folders'].map((project) => row({ d: day(0), h: 10, project })) } },
+    { machine: 'server', doc: { tz: here.tz, limits: here.limits, sessions: [], rows: [row({ d: day(0), h: 10, project: '/srv/b/x/Other folders' })] } },
+  ], now);
+  assert.equal(d.projects[SCRATCH_KEY].dim, '');
+  assert.deepEqual(Object.values(d.projects).filter((p) => p.key !== SCRATCH_KEY).map((p) => [p.machine, p.dim, p.far]),
+    [[null, '', true], ['server', '', true]]);
+  // One such folder shares its name with the row alone: it gets its parent, as before.
+  const lone = prepare([{ machine: null, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: ['/private/tmp/x', '/srv/a/x/Other folders'].map((project) => row({ d: day(0), h: 10, project })) } }], now);
+  assert.equal(lone.projects[SCRATCH_KEY].dim, '');
+  assert.equal(lone.projects['\n/srv/a/x/Other folders'].dim, 'x');
+  // Without the row a lone folder of that name has nothing to be told apart from.
+  assert.deepEqual(marks([null, '/srv/a/x/Other folders', '/srv/a/x/site']).map((m) => m[2]), ['', '']);
 });
 
 test('the week: the used band ends at the limit, the even pace runs 0 to 100', () => {
@@ -113,6 +172,36 @@ test('ranges: tokens, dollars, filter, machines, models, subagents', () => {
   const dayv = rangeView(data, 'day', null, now, claims);
   assert.equal(dayv.bars.length, 24);
   assert.equal(dayv.bars.reduce((a, b) => a + b.v, 0), 10 * (30 + 10 + 8)); // yesterday's rows are before 18:30
+});
+
+test('plugin evals: their project\'s rows, one row under their machine in Machines, no Claude transcript', () => {
+  const evals = [
+    row({ d: day(0), h: 9, where: 'eval', project: '/fixtures/u/a', cost: 3, n: 4 }),
+    row({ d: day(-1), h: 9, where: 'eval', project: '/fixtures/u/a', model: 'claude-haiku-5-5', cost: 0.5, n: 0, tk: 0 }), // a judge: cost, no tokens
+    row({ d: day(-2), h: 9, where: 'eval', project: '/fixtures/u/evalonly', cost: 2, n: 3, tk: 0 }), // its trace gone: cost only
+    row({ d: day(-300), where: 'eval', project: '/fixtures/u/a', cost: 1, n: 1, tk: 0 }),
+  ];
+  const d = prepare([{ machine: null, doc: { ...here, rows: [...here.rows, ...evals] } }, { machine: 'server', doc: there }], now);
+  assert.equal(d.firstClaude, data.firstClaude); // the eval 300 days ago is no transcript
+  assert.deepEqual(d.rows.filter((r) => r.ev).length, 4);
+  assert.ok(d.rows.filter((r) => !r.ev).length === data.rows.length);
+  const week = rangeView(d, 'week', null, now, []);
+  const plain = rangeView(data, 'week', null, now, []);
+  // After the containers by tokens: the evals' 30 tokens are more than the container's 20.
+  assert.deepEqual(week.machines.map((m) => [m.m, m.box]), [['', null], ['', EVAL_BOX], ['', 'proj'], ['server', null]]);
+  const ev = week.machines[1];
+  assert.deepEqual([ev.T, ev.cost, ev.n], [30, 5.5, 7]);
+  assert.deepEqual(week.machines[0], { ...plain.machines[0], share: week.machines[0].share }); // the machine's own folders alone
+  assert.equal(week.cost, plain.cost + 5.5);
+  const only = week.projects.find((p) => p.key === '\n/fixtures/u/evalonly');
+  assert.deepEqual([only.T, only.cost, only.n, only.share], [0, 2, 3, null]);
+  assert.ok(!week.claude.some((m) => m.id === 'claude-haiku-5-5')); // no tokens: no model row, its cost in the group
+  assert.equal(week.cgroup.cost, plain.cgroup.cost + 5.5);
+  const filtered = rangeView(d, 'week', '\n/fixtures/u/evalonly', now, []);
+  // A machine with eval runs alone still has its own row, empty, to list them under.
+  assert.deepEqual([filtered.T, filtered.cost, filtered.machines.map((m) => [m.box, m.T, m.cost])], [0, 2, [[null, 0, 0], [EVAL_BOX, 0, 2]]]);
+  assert.ok(rangeView(d, 'all', null, now, []).bars.length > 0);
+  assert.ok(yearView(d, now).steps.length > 0);
 });
 
 test('biggest sessions: at or over the average, at least three, at most six', () => {
@@ -200,6 +289,41 @@ test('the home folder and folders holding projects join "Other folders"', () => 
   // A project with one project inside it stays a project, and so does the one inside.
   assert.ok(d.projects['\n/fixtures/workspace/app'] && d.projects['\n/fixtures/workspace/app/plugin']);
   assert.equal(rangeView(d, 'week', null, now, []).projects.find((p) => p.key === SCRATCH_KEY).cost, 7);
+});
+
+test('Windows paths: projects by folder; the drive\'s root, C:/Users/<name>, Temp and Windows join "Other folders"', () => {
+  const rows = [row({ d: day(0), h: 10, project: 'C:\\Users\\u', cost: 1 }), row({ d: day(0), h: 10, project: 'C:\\work', cost: 2 }),
+    row({ d: day(0), h: 10, project: 'C:\\work\\app', cost: 3 }), row({ d: day(0), h: 10, project: 'C:\\Users\\u\\Documents\\site', cost: 4 }),
+    row({ d: day(0), h: 10, project: 'C:\\Users\\u\\AppData\\Local\\Temp\\x', cost: 5 }), row({ d: day(0), h: 10, project: 'C:\\Windows\\System32', cost: 6 }),
+    row({ d: day(0), h: 10, project: 'D:\\', cost: 7 }), row({ d: day(0), h: 10, project: 'D:\\app', cost: 8 })];
+  const d = prepare([{ machine: null, doc: { ...here, rows } }], now);
+  assert.equal(d.projects['\nc:/work/app'].name, 'app');
+  assert.equal(d.projects['\nc:/work/app'].path, 'C:/work/app');
+  assert.equal(d.projects['\nc:/users/u/documents/site'].name, 'site');
+  assert.equal(d.projects['\nc:/users/u/documents/site'].parent, 'Documents');
+  // Right under a drive is a project, as /Volumes/Ext/app is on a Mac; so is a folder holding one project.
+  assert.equal(d.projects['\nd:/app'].name, 'app');
+  assert.equal(d.projects['\nc:/work'].name, 'work');
+  assert.ok(!d.projects['\nc:/users/u'] && !d.projects['\nd:/']);
+  assert.equal(rangeView(d, 'week', null, now, []).projects.find((p) => p.key === SCRATCH_KEY).cost, 19);
+});
+
+test('Windows paths: one folder in two letter cases is one project, named as first seen', () => {
+  const rows = [row({ d: day(0), h: 10, project: 'C:\\Users\\u\\code\\app', cost: 1 }), row({ d: day(0), h: 11, project: 'c:\\users\\u\\Code\\App', cost: 2 }),
+    row({ d: day(0), h: 12, project: 'c:/Users/u/code/app', cost: 4 })];
+  const d = prepare([{ machine: null, doc: { ...here, rows } }], now);
+  const keys = Object.keys(d.projects).filter((k) => /^\n[a-z]:/i.test(k));
+  assert.deepEqual(keys, ['\nc:/users/u/code/app']);
+  assert.equal(d.projects[keys[0]].name, 'app');
+  assert.equal(rangeView(d, 'week', null, now, []).projects.find((p) => p.key === keys[0]).cost, 7);
+});
+
+test('macOS and Linux paths keep their backslashes and their case', () => {
+  const rows = [row({ d: day(0), h: 10, project: '/home/u/code/my\\app', cost: 1 }), row({ d: day(0), h: 10, project: '/home/u/code/My\\App', cost: 2 })];
+  const d = prepare([{ machine: null, doc: { ...here, rows } }], now);
+  assert.equal(d.projects['\n/home/u/code/my\\app'].name, 'my\\app');
+  assert.equal(d.projects['\n/home/u/code/My\\App'].name, 'My\\App');
+  assert.ok(!d.projects['\n/home/u/code/my/app'] && !d.projects['\n/home/u/code/app']);
 });
 
 test('the colors: the limits\' claims first, then the range\'s own biggest, six at most', () => {

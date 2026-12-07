@@ -20,7 +20,8 @@
 //               version, agent and size; side() is that agent's Burning now and what 1% costs
 //   toolbar()   the range tabs and the range's figures
 //   projects(), middle() (bars, biggest sessions), models() and machines(): the model groups
-//               and a machine with containers fold (folds); the Machines heading does not
+//               and a machine with containers or plugin evals fold (folds); the Machines heading
+//               does not
 //   year()      the calendar, its records and the earlier weeks, across the whole width
 //   name(), machineName(): every name drawn, made up while shared `names.hidden` is on (alias.js)
 //
@@ -35,11 +36,12 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, spaces, panes, agents, theme, settings, shared, setShared, run, props, nextCommand, openOverlay, closeOverlay, window as app } from "herdr";
-import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
+import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, EVAL_BOX, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
 import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort } from "./limits.js";
 import Glance, { agentIcon, publishLimits } from "./glance.js";
 import * as alias from "./alias.js";
+import { runRemote } from "./remote-run.js";
 
 const HERE = () => `${appHome()}/mods/agent-usage`;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
@@ -341,6 +343,11 @@ export default class Usage extends View {
         try {
           script ??= readTextFile(`${dir}/collect.mjs`);
           const text = await script;
+          // On Windows the script as an argument is longer than a command line may be (32k
+          // characters, os error 206): there it runs from a copy on the machine (remote-run.js).
+          if (app()?.platform === "windows") {
+            return { machine: m.name, r: await runRemote(exec, m.name, text, flags, { tz, timeout: COLLECT_TIMEOUT }) };
+          }
           const args = ["--input-type=module", "-e", text, "--", ...flags];
           const r = tz ? await exec("env", [`TZ=${tz}`, "node", ...args], { on: m.name, timeout: COLLECT_TIMEOUT })
             : await exec("node", args, { on: m.name, timeout: COLLECT_TIMEOUT });
@@ -477,9 +484,13 @@ export default class Usage extends View {
   // The project a folder belongs to: the longest project folder that is it or holds it.
   projectOf(machine, cwd) {
     let best = null, len = 0;
+    // A Windows folder (C:\Users\me\app) is compared with "/" and without regard to case.
+    const norm = (p) => (/^[a-z]:[\\/]/i.test(p) ? p.replace(/\\/g, "/").toLowerCase() : p);
+    const dir = norm(cwd ?? "");
     for (const pr of Object.values(this.snap?.projects ?? {})) {
       if (!pr?.path || pr.key === SCRATCH_KEY || (pr.machine ?? null) !== machine) continue;
-      if ((cwd === pr.path || cwd.startsWith(pr.path + "/")) && pr.path.length > len) { best = pr.key; len = pr.path.length; }
+      const pp = norm(pr.path);
+      if ((dir === pp || dir.startsWith(pp + "/")) && pp.length > len) { best = pr.key; len = pp.length; }
     }
     return best;
   }
@@ -558,8 +569,9 @@ export default class Usage extends View {
     const real = this.snap?.projects?.[key]?.name ?? "";
     return this.hidden() ? alias.project(real) : real;
   }
+  // This computer is named as its platform names it, and "This Mac" while there is no window to ask.
   machineName(m) {
-    if (m === "" || m === null) return "This Mac";
+    if (m === "" || m === null) return { windows: "This PC", linux: "This computer" }[app()?.platform] ?? "This Mac";
     return this.hidden() ? alias.machine(m) : m;
   }
 
@@ -1344,7 +1356,7 @@ export default class Usage extends View {
     if (!rv || !rv.projects.length) return el.child(this.contain("usage-projects-wheel", list, this.projectsScroll));
     const projects = this.snap.projects;
     const shown = this.open ? rv.projects : rv.projects.slice(0, LIST_FIRST);
-    // The word that tells two same-named projects apart, only when both are rows here.
+    // The mark that tells two same-named projects apart, only when both are rows here.
     const count = new Map();
     if (!this.hidden()) for (const p of shown) { const n = projects[p.key]?.name; if (n) count.set(n, (count.get(n) ?? 0) + 1); }
     shown.forEach((p, i) => {
@@ -1359,7 +1371,10 @@ export default class Usage extends View {
         .child(div().id(`usage-pt-${i}`).when(keep, (d) => d.flex_none()).when(!keep, (d) => d.min_w(0).truncate()).text_color(dim ? t.muted : t.foreground)
           .when(linked, (d) => d.cursor_pointer().hover((st) => st.underline()).on_click((_e, cx) => { cx.stop_propagation(); this.goTo(p.key); }))
           .child(nm));
-      if (pr.dim && (count.get(pr.name) ?? 0) >= 2) name.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(pr.dim));
+      // The folders that differ, then the machine where the projects are not all on one. The
+      // folders come first: rows on one machine differ there, and a mark too long is cut at its end.
+      const mark = [pr.dim, pr.far ? this.machineName(pr.machine) : ""].filter(Boolean).join(", ");
+      if (mark && (count.get(pr.name) ?? 0) >= 2) name.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(mark));
       const row = h_flex().id(`usage-p-${i}`).flex_none().h(ROW_H).gap(8).px(6).items_center().rounded(4).cursor_pointer().text_size(BODY)
         .child(name).child(this.spark(rv, p.key, t));
       list.child(this.figures(t, row, { T: p.T, cost: p.cost, est: p.est, part: p.share })
@@ -1556,12 +1571,12 @@ export default class Usage extends View {
     return el;
   }
 
-  // The machines, each with its dev containers (foldable), and the subagents' share. `pinned`:
-  // under the models, never scrolling; else a column of its own.
+  // The machines, each with its dev containers and plugin evals (foldable), and the subagents'
+  // share. `pinned`: under the models, never scrolling; else a column of its own.
   machines(t, rv, pinned) {
     // A section like Models: its title, then the machines drawn as Models draws its groups (a
-    // chevron where there are containers to fold, the name in semibold, at the model rows'
-    // indent), their containers one indent further.
+    // chevron where there is something to fold, the name in semibold, at the model rows'
+    // indent), their containers and plugin evals one indent further.
     const el = v_flex().flex_none()
       .when(pinned, (d) => d.pt(10).pb(10).border_t(1).border_color(t.border))
       .when(!pinned, (d) => d.w("50%").min_w(0).pl(16).pr(PAD).pt(14));
@@ -1573,22 +1588,28 @@ export default class Usage extends View {
     ms.forEach((m) => {
       seen.add(m.m);
       if (m.box === null) {
-        const boxes = ms.filter((x) => x.m === m.m && x.box !== null).length;
+        const boxes = ms.filter((x) => x.m === m.m && x.box !== null && x.box !== EVAL_BOX).length;
+        const evals = ms.some((x) => x.m === m.m && x.box === EVAL_BOX);
         const id = `machine:${m.m || "here"}`;
         const shut = Boolean(this.folds[id]);
-        // A machine with containers folds them: a chevron before its name, their number when folded.
+        // A machine with containers or plugin evals folds them: a chevron before its name, what is
+        // folded when folded.
+        const folded = [...(boxes ? [`${boxes} ${boxes === 1 ? "container" : "containers"}`] : []), ...(evals ? ["plugin evals"] : [])].join(", ");
         const name = [
-          boxes ? svg(shut ? CHEVRON.shut : CHEVRON.open).size(10).flex_none().text_color(t.dim) : div().w(10).flex_none(),
+          folded ? svg(shut ? CHEVRON.shut : CHEVRON.open).size(10).flex_none().text_color(t.dim) : div().w(10).flex_none(),
           div().min_w(0).truncate().font_semibold().child(this.machineName(m.m)),
-          ...(boxes && shut ? [div().flex_none().text_size(LABEL).text_color(t.dim).child(`${boxes} ${boxes === 1 ? "container" : "containers"}`)] : []),
+          ...(folded && shut ? [div().flex_none().text_size(LABEL).text_color(t.dim).child(folded)] : []),
         ];
-        const row = this.barRow(t, { id: boxes ? `usage-fold-${id}` : null, name, indent: 0, bar: m.T / topM, T: m.T, part: m.share });
-        if (boxes) row.px(4).mx(-4).rounded(4).cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.fold(id, cx));
+        const row = this.barRow(t, { id: folded ? `usage-fold-${id}` : null, name, indent: 0, bar: m.T / topM, T: m.T, part: m.share });
+        if (folded) row.px(4).mx(-4).rounded(4).cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.fold(id, cx));
         el.child(row);
         return;
       }
       if (this.folds[`machine:${m.m || "here"}`]) return;
-      const name = [div().min_w(0).truncate().child(this.hidden() ? alias.project(m.box) : m.box), div().flex_none().text_size(LABEL).text_color(t.dim).child("container")];
+      // A run whose trace is gone has a cost and no tokens: its dollars say what the tokens can't.
+      const name = m.box === EVAL_BOX
+        ? [div().min_w(0).truncate().child("Plugin evals"), ...(m.cost > 0 ? [div().flex_none().text_size(LABEL).text_color(t.dim).child(money(m.cost, m.est))] : [])]
+        : [div().min_w(0).truncate().child(this.hidden() ? alias.project(m.box) : m.box), div().flex_none().text_size(LABEL).text_color(t.dim).child("container")];
       // One indent further than a model row: a machine has no icon, so its name is at CHILD.
       el.child(this.barRow(t, { name, indent: 2 * CHILD, bar: m.T / topM, T: m.T, part: m.share }));
     });
@@ -1598,16 +1619,22 @@ export default class Usage extends View {
         .child(div().flex_1().truncate().font_semibold().child(this.machineName(st.name)))
         .child(div().text_color(t.dim).child(st.ok ? "idle" : "unreachable")));
     }
-    // Docker or OrbStack did not answer: no dev container was read there.
+    // Docker or OrbStack did not answer: no dev container was read there. One line each, the
+    // whole error on hover: pinned under the models (three columns), a wrapped error took the
+    // column's height and left the models list none (Docker Desktop's error on Windows, which
+    // names its pipe, was five lines there).
     const docker = Object.entries(this.snap.docker ?? {}).filter(([, v]) => v !== "ok" && v !== "absent");
-    for (const [m, v] of docker) {
-      el.child(div().text_size(LABEL).text_color(t.dim).mt(2).child(`${this.machineName(m)}: ${v === "timeout" ? "Docker did not answer" : `Docker failed: ${v}`}`));
-    }
-    if (!docker.length && this.snap.blocked) el.child(div().text_size(LABEL).text_color(t.dim).mt(2).child("OrbStack did not answer"));
+    docker.forEach(([m, v], i) => {
+      const said = `${this.machineName(m)}: ${v === "timeout" ? "Docker did not answer" : `Docker failed: ${v}`}`;
+      el.child(div().id(`usage-docker-${i}`).flex_none().min_w(0).truncate().text_size(LABEL).text_color(t.dim).mt(2).tooltip(said).child(said));
+    });
+    if (!docker.length && this.snap.blocked) el.child(div().flex_none().truncate().text_size(LABEL).text_color(t.dim).mt(2).child("OrbStack did not answer"));
     if (this.hasSettings && (docker.length || this.snap.blocked)) {
-      el.child(v_flex().mt(6).gap(3).text_size(LABEL)
-        .child(div().text_color(t.muted).child("Don’t use devcontainers for Claude Code or Codex? Turn off Collect devcontainer usage in Power Tools Settings → Agent Usage."))
-        .child(div().id("usage-open-settings").self_start().text_color(t.accent).cursor_pointer()
+      el.child(h_flex().flex_none().min_w(0).mt(4).gap(6).items_center().text_size(LABEL)
+        .child(div().id("usage-devcontainers-hint").min_w(0).truncate().text_color(t.muted)
+          .tooltip("Don’t use devcontainers for Claude Code or Codex? Turn off Collect devcontainer usage in Power Tools Settings → Agent Usage.")
+          .child("No devcontainers?"))
+        .child(div().id("usage-open-settings").flex_none().text_color(t.accent).cursor_pointer()
           .hover(s => s.text_color(t.foreground))
           .on_click(() => openOverlay({ mod: SETTINGS_MOD, kind: "dialog", width: 880, props: { section: "usage" } }))
           .child("Open settings")));

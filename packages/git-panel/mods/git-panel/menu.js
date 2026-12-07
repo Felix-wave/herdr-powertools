@@ -2,7 +2,8 @@
 // remotes, hub, kind, … } }. `branch` is the one HEAD is on (null: detached) and `head` its
 // commit, as the panel showed them; `remotes` the remotes' names; `hub` the repository's
 // address on GitHub, or null. `kind` says what was clicked, and what else is there:
-//   "commit": { sha, subject, branches?, run? }  run: its workflow run on GitHub
+//   "commit": { sha, subject, branches?, selected?, run? }  run: its workflow run on GitHub;
+//                                               selected: the other commit selected in the graph
 //   "branch": { name, sha, upstream, remote, remoteBranch, ahead, behind, gone, pr? }
 //   "remote": { name ("origin/x"), sha, remote, short, local }   local: a local branch has that name
 //   "tag":    { name, sha, release? }
@@ -32,7 +33,7 @@ const ICON = {
   copy: `mods/${MOD}/copy.svg`, open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, fetch: `mods/${MOD}/fetch.svg`,
   up: `mods/${MOD}/up.svg`, down: `mods/${MOD}/down.svg`, tag: `mods/${MOD}/tag.svg`, stash: `mods/${MOD}/stash.svg`,
   discard: `mods/${MOD}/discard.svg`, edit: `mods/${MOD}/edit.svg`, branch: "mods/workspace-chrome/git-branch.svg",
-  graph: `mods/${MOD}/graph.svg`, write: `mods/${MOD}/write.svg`, folder: "mods/workspace-chrome/folder.svg", none: null, plus: "mods/workspace-chrome/plus.svg", minus: "mods/workspace-chrome/minus.svg", check: "mods/workspace-chrome/check.svg",
+  history: "mods/workspace-chrome/clock.svg", graph: `mods/${MOD}/graph.svg`, write: `mods/${MOD}/write.svg`, folder: "mods/workspace-chrome/folder.svg", none: null, plus: "mods/workspace-chrome/plus.svg", minus: "mods/workspace-chrome/minus.svg", check: "mods/workspace-chrome/check.svg",
 };
 const short = (sha) => sha.slice(0, 7);
 
@@ -76,6 +77,8 @@ function rows(m) {
     const branches = [...new Set(m.branches)];
     if (branches.length === 1) out.push(copy("Copy Branch Name", branches[0]));
     else for (const name of branches) out.push({ ...copy(`Copy ${name}`, name), tip: name });
+    // What changed between the commit selected in the graph and this one, opened in Git Diff.
+    if (m.selected && m.selected !== m.sha) out.push({ label: "Compare with Selected Commit", icon: "graph", rule: true, act: ask({ op: "compare", sha: m.sha, with: m.selected, tab: m.tab }) });
     // At the commit HEAD is on, a new branch can be switched to without touching a file.
     out.push({ label: "New Branch Here…", icon: "branch", rule: true, act: naming({ what: "branch", at: m.sha, go: m.sha === m.head }) });
     out.push({ label: "New Tag Here…", icon: "tag", act: naming({ what: "tag", at: m.sha }) });
@@ -159,6 +162,8 @@ function rows(m) {
         : { label: "Stage", icon: "plus", act: ask({ op: "stage", paths: [m.path], expect: here }) });
     }
     if (m.mark !== "D") out.push({ label: "Open in Editor", icon: "edit", act: ask({ op: "edit", path: m.path }) });
+    // The commits that changed the file. One git doesn't have yet has none.
+    if (m.mark !== "U" && !(m.work && m.mark === "A")) out.push({ label: "Open History", icon: "history", act: ask({ op: "history", path: m.path, tab: m.tab }) });
     out.push(copy("Copy Path", m.path));
     const discardFile = m.work && !m.staged && m.mark !== "!";
     if (discardFile) out.push({

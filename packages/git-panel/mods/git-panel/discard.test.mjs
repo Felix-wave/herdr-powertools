@@ -9,9 +9,12 @@ import { READ, parseStatus } from "./git.js";
 
 const source = name => new URL(`./${name}.js`, import.meta.url);
 const fixture = (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-discard-")));
+  let root = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-discard-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  // Without Git's own variables. A hook in a linked worktree gets GIT_DIR, and with it these
+  // commands would run against the checkout the tests are in, not the folder made for them.
+  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const env = { ...own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const exec = (command, args, { cwd }) => {
     const r = spawnSync(command, args, { cwd, env, encoding: "utf8" });
     if (r.error) throw r.error;
@@ -24,6 +27,9 @@ const fixture = (t) => {
   };
   const put = (path, contents) => writeFileSync(join(root, path), contents + "\n");
   git("init", "-b", "main");
+  // The checkout as Git names it. On Windows that is not the path the folder was made under
+  // (forward slashes, no short names), and the guard compares with Git's.
+  root = git("rev-parse", "--show-toplevel");
   git("config", "user.name", "Fixture");
   git("config", "user.email", "fixture@example.invalid");
   put(".gitignore", "ignored.txt\ntracked.txt/ignored-replacement");
@@ -31,8 +37,10 @@ const fixture = (t) => {
   git("add", ".");
   git("commit", "-m", "Initial");
   const expect = { branch: "main", refs: [["HEAD", git("rev-parse", "HEAD")]] };
-  const { guard, probe } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe }, ["perform"]);
+  // sh.js's `sh`, as the modules import it: here `sh` is on the PATH of the shell running the tests.
+  const sh = (args, options) => exec("sh", args, options);
+  const { guard, probe } = functionsFrom(source("git-guard"), { exec, sh }, ["guard", "probe"]);
+  const { perform } = functionsFrom(source("ops"), { exec, sh, READ, parseStatus, guard, probe }, ["perform"]);
   return {
     root, git, put,
     discard: includeUntracked => perform({ op: "discard-all", root, on: null, expect, includeUntracked }),

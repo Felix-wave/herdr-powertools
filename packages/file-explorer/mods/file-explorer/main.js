@@ -10,7 +10,8 @@
 // Files dropped from Finder, pasted from the clipboard or picked (the menu's "Add Files…") are
 // copied in.
 // The header's lens, and a folder's "Find in Folder…", go to the Search panel (`project-search`).
-// The key command `file-explorer.undo` takes back the last move, rename or Trash.
+// The key command `file-explorer.undo` takes back the last move, rename or Trash;
+// `file-explorer.copy-path` and `file-explorer.copy-relative-path` copy the selected row's path.
 // Modified from Herdr's `files` mod (version 0.1.16, Apache-2.0): see NOTICE at the repository root.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -21,6 +22,7 @@ import Confirm from "./confirm.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import * as ops from "./ops.js";
 import { formatShortcut } from "./shortcut.js";
+import { sh } from "./sh.js";
 
 const MOD = "file-explorer";
 // The mod that shows a file, one pane a tab, and what it reads in shared state (its header).
@@ -63,7 +65,7 @@ const markColor = (t, mark) => (mark === "A" ? t.ansi2 : mark === "D" || mark ==
 // What went wrong, as a toast's title.
 function failed(r) {
   if (r.op === "clip") return "Couldn't copy it to the clipboard";
-  if (r.op === "trash") return "Couldn't move it to the Trash";
+  if (r.op === "trash") return `Couldn't move it to the ${ops.trashName()}`;
   if (r.op === "copy") return "Couldn't duplicate it";
   if (r.op === "make") return `Couldn't create the ${r.dir ? "folder" : "file"}`;
   if (r.op === "restore") return "Couldn't put it back";
@@ -144,7 +146,7 @@ async function directory(path, on) {
     done
     test -d "$1"`;
   let r;
-  try { r = await exec("sh", ["-c", script, "files", path], { on }); }
+  try { r = await sh(["-c", script, "files", path], { on }); }
   catch (e) {
     if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
     throw e;
@@ -229,7 +231,7 @@ function gitMarks(status, root, checkout = root) {
       for (let dir = ops.parent(path); dir.length > root.length; dir = ops.parent(dir)) changed[dir] = mix(changed[dir], mark);
     }
   }
-  return { checkout, marks, changed, ignored, rootMark };
+  return { root, checkout, marks, changed, ignored, rootMark };
 }
 
 const EMPTY_GIT = gitMarks(null);
@@ -271,6 +273,7 @@ export default class Files extends View {
         if (command === "undo") this.undo(cx);
         if (command === "focus") { this.handle.focus(); cx.notify(); }
         if (command === "reveal") this.reveal(cx);
+        if (command === "copy-path" || command === "copy-relative-path") this.copySelected(cx, command === "copy-relative-path");
       }
     });
   }
@@ -438,7 +441,7 @@ export default class Files extends View {
     const project = this.top ?? this.root;
     const m = {
       root: this.root, on: this.on, path: entry?.path ?? null, dir: Boolean(entry?.dir),
-      project, repo: this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null,
+      project, repo: this.top, tab: focused()?.tab ?? null, diff: entry?.diff ?? null, history: entry?.history ?? null,
     };
     // A popup is as tall as its items; height is only the most.
     if (any(m)) openOverlay({ mod: MOD, kind: "popup", width: 236, height: 620, props: { menu: m } });
@@ -459,7 +462,7 @@ export default class Files extends View {
         notify({ title: done.title ?? failed(r), body: done.error, level: "error" });
         if (!quiet && !r.undo && turn === this.turn) this.last = before;
       }
-      else if (r.op === "clip") notify({ title: `Copied “${ops.base(r.from)}”`, body: "Paste it in Finder, or in a folder here" });
+      else if (r.op === "clip") notify({ title: `Copied “${ops.base(r.from)}”`, body: `Paste it in ${ops.filesApp()}, or in a folder here` });
       else if (!quiet) {
         if (r.root === this.root && (r.on ?? null) === (this.on ?? null)) {
           if (r.op === "move") this.moved(r.from, r.to); else if (r.op === "trash") this.gone(r.from);
@@ -483,16 +486,16 @@ export default class Files extends View {
     });
   }
 
-  // Copies files from elsewhere on this Mac into the folder `r.to`: the ones dropped from Finder
-  // (`r.sources`), the ones on the clipboard ("paste"), or the ones picked in the system's file
-  // picker ("pick"). Each keeps its name, and is refused if taken.
+  // Copies files from elsewhere on this computer into the folder `r.to`: the ones dropped from
+  // Finder or File Explorer (`r.sources`), the ones on the clipboard ("paste"), or the ones picked
+  // in the system's file picker ("pick"). Each keeps its name, and is refused if taken.
   bring(r, cx) {
     cx.spawn(async cx => {
       let sources = r.sources ?? [];
       if (r.op === "paste") {
         const got = await ops.clipboardFiles();
         if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
-        if (!got.paths.length) return notify({ title: "Nothing to paste", body: "The clipboard holds no files: copy some in Finder first" });
+        if (!got.paths.length) return notify({ title: "Nothing to paste", body: `The clipboard holds no files: copy some in ${ops.filesApp()} first` });
         sources = got.paths;
       }
       if (r.op === "pick") {
@@ -511,7 +514,8 @@ export default class Files extends View {
       this.last = null;
       for (const source of sources) {
         const done = await ops.perform({ op: "add", root: r.root, on: r.on, to: r.to, source });
-        if (done.error) missed.push({ name: ops.base(source), error: done.error }); else made.push(done.name);
+        // A file from File Explorer has `\` between its parts: `base` looks for `/`.
+        if (done.error) missed.push({ name: ops.base(ops.slashes(source)), error: done.error }); else made.push(done.name);
       }
       if (made.length) {
         // The folder that took them opens, so they are seen.
@@ -530,6 +534,14 @@ export default class Files extends View {
     this.drag = null;
     this.over = null;
     this.act({ op: "add", root: this.root, on: this.on, to, sources: paths }, cx);
+  }
+
+  // The keys `file-explorer.copy-path` and `file-explorer.copy-relative-path`: the path of the row
+  // selected, as the menu's Copy Path and Copy Relative Path copy it. The selected row counts only
+  // while the tree has the keyboard: without it, nothing is copied.
+  copySelected(cx, relative) {
+    if (!this.root || !this.handle.is_focused() || !this.cursor || !this.tree.includes(this.cursor)) return;
+    ops.copyPath(cx, this.root, this.cursor, relative);
   }
 
   // Takes back the last move, rename or Trash, once.
@@ -594,7 +606,7 @@ export default class Files extends View {
   }
 
   // The button went up: a drop where the drag was aimed, else a click on what was pressed.
-  release(cx, path, clickCount) {
+  release(cx, path, clickCount, alt = false) {
     const d = this.drag, o = this.over;
     this.drag = null;
     this.over = null;
@@ -603,7 +615,8 @@ export default class Files extends View {
       this.act({ op: "move", root: this.root, on: this.on, from: d.path, to, dropped: true }, cx);
     } else if (d && !d.moving && d.path === path) {
       if (d.dir) this.toggle(path, cx);
-      else this.open(path, clickCount === 1);
+      // With Alt the file opens on the editor's other side, to stay.
+      else this.open(path, clickCount === 1 && !alt, alt);
     }
     cx.notify();
   }
@@ -632,8 +645,9 @@ export default class Files extends View {
 
   // Shows a file in the tab's editor: a pane of the `file-editor` mod, split in beside the
   // focused pane when the tab has none yet. The editor takes the file from shared state.
-  open(path, temporary = false) {
-    if (this.root) ops.openPane(EDITOR, focused()?.tab, { path: ops.under(this.root, path), on: this.on ?? null, temporary });
+  // `aside`: on the editor's other side, which it makes when it has one side only.
+  open(path, temporary = false, aside = false) {
+    if (this.root) ops.openPane(EDITOR, focused()?.tab, { path: ops.under(this.root, path), on: this.on ?? null, temporary, ...(aside ? { aside: true } : {}) });
   }
 
   // The row that stands for the file the tab's editor shows (its `file-editor.shown`): the
@@ -727,10 +741,13 @@ export default class Files extends View {
         .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim(into, cx); } })
         // The drop is on this row, wherever the last move was seen. A drop from Finder never
         // gets here: on_drop runs first, and stops the release.
-        .on_mouse_up("left", (e, cx) => { this.aim(into, cx); this.release(cx, path, e.click_count); })
+        .on_mouse_up("left", (e, cx) => { this.aim(into, cx); this.release(cx, path, e.click_count, Boolean(e.modifiers?.alt)); })
         .on_mouse_down("right", () => {
           const diff = !entry.dir && change ? { root: git.checkout, path: change.path, group: change.group } : null;
-          this.menu({ path, dir: entry.dir, diff });
+          // A file git has: not one it ignores, and not a new one (mark A), which no commit changed.
+          const tracked = !entry.dir && git.root && !ignored && change?.mark !== "A" && absolute.startsWith(`${git.root}/`);
+          const history = tracked ? { root: git.checkout, path: absolute.slice(git.root.length + 1) } : null;
+          this.menu({ path, dir: entry.dir, diff, history });
         })
         .on_drop((e, cx) => this.dropped(e.paths, into, cx))
         .child(entry.dir ? svg(`mods/file-explorer/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
