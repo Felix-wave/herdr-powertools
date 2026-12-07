@@ -14,23 +14,30 @@ function fixture(t) {
   return root;
 }
 
+// Herdr's exec, by node: the program and its arguments as they are, no shell between.
+async function exec(command, args, options) {
+  const res = spawnSync(command, args, { cwd: options.cwd, env: options.env ?? process.env, encoding: "utf8", timeout: options.timeout });
+  if (res.error) throw res.error;
+  return { code: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+// The mod's sh.js, as on this computer: plain `sh`, and on Windows Git's sh.exe the way Herdr
+// starts it, which keeps a pattern's `\`, `[` and `$` and the `/` that rg is given intact.
+const local = functionsFrom(new URL("./sh.js", import.meta.url), {
+  exec, settings: () => ({}), window: () => ({ platform: process.platform === "win32" ? "windows" : process.platform }),
+}, ["sh"]);
+
 // Run the actual shell pipeline locally while passing a machine name to
 // exercise the remote limits. Count the bytes it would send over SSH.
 // `took`: how long the reply takes (ms), by the clock the listing reads.
 async function list(cwd, on, terms, { env = process.env, whole = false, took = 0 } = {}) {
   let bytes, now = 0;
-  const exec = async (command, args, options) => {
-    // As sh.js does on Windows: without these, Git's sh turns `--path-separator /` into a
-    // Windows path when it starts rg. Nothing reads them elsewhere.
-    const quiet = { ...env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
-    const res = spawnSync(command, args, { cwd: options.cwd, env: quiet, encoding: "utf8", timeout: options.timeout });
-    if (res.error) throw res.error;
-    bytes = Buffer.byteLength(res.stdout);
+  // Another machine's listing runs here: sh.js would take `on` for a Unix machine's.
+  const sh = async (args, options) => {
+    const done = await local.sh(args, { ...options, on: undefined, env });
+    bytes = Buffer.byteLength(done.stdout);
     now += took;
-    return { code: res.status, stdout: res.stdout, stderr: res.stderr };
+    return done;
   };
-  // sh.js runs `sh` through exec, as here, except on Windows (sh.test.mjs covers that).
-  const sh = (args, options) => exec("sh", args, options);
   const ops = functionsFrom(new URL("./ops.js", import.meta.url), { exec, sh, match, Date: { now: () => now } }, ["list"]);
   const result = await ops.list(cwd, on, terms, whole);
   assert.equal(result.error, undefined, result.error);
