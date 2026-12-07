@@ -1,14 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import * as match from "./match.js";
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "go-to-file-"));
+  // The long name: on Windows the temp folder can be an 8.3 one (RUNNER~1), and git says the other.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "go-to-file-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -19,7 +20,10 @@ function fixture(t) {
 async function list(cwd, on, terms, { env = process.env, whole = false, took = 0 } = {}) {
   let bytes, now = 0;
   const exec = async (command, args, options) => {
-    const res = spawnSync(command, args, { cwd: options.cwd, env, encoding: "utf8", timeout: options.timeout });
+    // As sh.js does on Windows: without these, Git's sh turns `--path-separator /` into a
+    // Windows path when it starts rg. Nothing reads them elsewhere.
+    const quiet = { ...env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
+    const res = spawnSync(command, args, { cwd: options.cwd, env: quiet, encoding: "utf8", timeout: options.timeout });
     if (res.error) throw res.error;
     bytes = Buffer.byteLength(res.stdout);
     now += took;
